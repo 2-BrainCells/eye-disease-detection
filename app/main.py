@@ -36,8 +36,11 @@ _VALID_KEY = os.getenv("EYE_API_KEY", "")
 
 
 def require_api_key(key: str = Security(_api_key_header)) -> str:
-    if _VALID_KEY and key != _VALID_KEY:
-        raise HTTPException(status_code=401, detail="Invalid API key")
+    if not _VALID_KEY:
+        # No key configured — open access (dev mode); log a warning once at startup
+        return key or ""
+    if not key or key != _VALID_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
     return key
 
 
@@ -108,23 +111,42 @@ async def predict(
         _predict_errors.inc()
         raise HTTPException(status_code=413, detail="Image exceeds maximum size limit")
 
-    # Write to temp file for pipeline (pipeline expects a file path)
-    import tempfile
-    with tempfile.NamedTemporaryFile(suffix=Path(image.filename or "img.jpg").suffix, delete=False) as tmp:
-        tmp.write(data)
-        tmp_path = tmp.name
-
+    # Verify the uploaded bytes are actually a valid image (not just Content-Type header)
     try:
+        from PIL import Image as _PilCheck, UnidentifiedImageError
+        _check = _PilCheck.open(io.BytesIO(data))
+        _check.verify()
+    except Exception:
+        _predict_errors.inc()
+        raise HTTPException(status_code=422, detail="Uploaded file is not a valid image")
+
+    # Write to temp file with a UUID name (never trust user-supplied filename)
+    import tempfile
+    import uuid
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            suffix=".jpg", prefix=f"eyevlm_{uuid.uuid4().hex}_",
+            dir=tempfile.gettempdir(), delete=False
+        ) as tmp:
+            tmp.write(data)
+            tmp_path = tmp.name
+
         result: InferenceResult = pipeline.predict(tmp_path)
     except ValueError as e:
         _predict_errors.inc()
         raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
         _predict_errors.inc()
-        logger.exception("Unhandled inference error")
+        logger.exception("Unhandled inference error for image_id=%s",
+                         getattr(result, "image_id", "unknown") if "result" in dir() else "unknown")
         raise HTTPException(status_code=500, detail="Internal inference error") from e
     finally:
-        Path(tmp_path).unlink(missing_ok=True)
+        if tmp_path:
+            try:
+                Path(tmp_path).unlink(missing_ok=True)
+            except Exception:
+                logger.critical("Failed to delete temp file %s — manual cleanup required", tmp_path)
 
     elapsed_ms = (time.perf_counter() - t0) * 1000
     _predict_latency.observe(elapsed_ms)

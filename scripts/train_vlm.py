@@ -23,6 +23,10 @@ def main() -> None:
     parser.add_argument("--hub-repo", default=config.models["vlm_repo_id"])
     args = parser.parse_args()
 
+    # Validate HF_TOKEN early — fail before wasting GPU hours on training
+    if args.push_to_hub and not os.getenv("HF_TOKEN"):
+        raise SystemExit("HF_TOKEN environment variable is required when --push-to-hub is set")
+
     try:
         from unsloth import FastVisionModel, is_bf16_supported
         from trl import SFTConfig, SFTTrainer
