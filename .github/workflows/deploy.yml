@@ -11,6 +11,9 @@ jobs:
     name: Build & Push Server Docker Image
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     outputs:
       image-tag: ${{ steps.meta.outputs.tags }}
     steps:
@@ -44,6 +47,9 @@ jobs:
     name: Build & Push Edge ARM64 Image
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
@@ -70,6 +76,8 @@ jobs:
     name: Export ONNX + GGUF Artifacts
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest   # Replace with GPU runner for real export
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -104,6 +112,9 @@ jobs:
     name: Smoke Test Deployed Server
     needs: [build-server]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v4
 
@@ -148,6 +159,8 @@ jobs:
     needs: [build-server, build-edge, export-models, smoke-test]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Report status
         run: |

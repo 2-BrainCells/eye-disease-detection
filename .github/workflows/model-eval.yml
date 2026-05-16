@@ -4,11 +4,19 @@ on:
   push:
     branches: [main]
 
+env:
+  # Quality gate thresholds — override via repo/env vars for experimentation
+  EVAL_MIN_F1: "0.82"
+  EVAL_MIN_CLASS_F1: "0.70"
+
 jobs:
   model-eval:
     name: Evaluate Models
     runs-on: ubuntu-latest          # Replace with self-hosted GPU runner for real eval
     # runs-on: [self-hosted, gpu]
+    permissions:
+      contents: read
+      id-token: write               # for OIDC-based AWS auth if migrated later
 
     steps:
       - uses: actions/checkout@v4
@@ -22,28 +30,46 @@ jobs:
         run: pip install -e ".[train,dev]"
 
       - name: Download test set from S3
+        id: s3-download
+        continue-on-error: true
         env:
           AWS_ACCESS_KEY_ID:     ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION:    ${{ secrets.AWS_DEFAULT_REGION }}
         run: |
           pip install awscli
-          aws s3 sync s3://eye-vlm-models/test-set/ /tmp/test-data/
+          if [ -z "$AWS_ACCESS_KEY_ID" ]; then
+            echo "::warning::AWS credentials not configured — skipping S3 download, using cached data"
+            exit 0
+          fi
+          aws s3 sync s3://eye-vlm-models/test-set/ /tmp/test-data/ \
+            || { echo "::error::S3 sync failed. Check bucket name and credentials."; exit 1; }
+
+      - name: Check test data availability
+        run: |
+          if [ ! -d "/tmp/test-data" ] || [ -z "$(ls -A /tmp/test-data 2>/dev/null)" ]; then
+            echo "::error::No test data available. Configure AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY secrets."
+            exit 1
+          fi
+          echo "Test data ready: $(find /tmp/test-data -name '*.jpg' -o -name '*.png' | wc -l) images"
 
       - name: Run ViT evaluation
         env:
           EYE_DATA_ROOT: /tmp/test-data
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          EVAL_MIN_F1: ${{ env.EVAL_MIN_F1 }}
+          EVAL_MIN_CLASS_F1: ${{ env.EVAL_MIN_CLASS_F1 }}
         run: |
           python - <<'EOF'
-          import json, sys
+          import json, os, sys
           import numpy as np
-          from datasets import Dataset
           from sklearn.metrics import f1_score, accuracy_score
           from eye_vlm import config
-          from eye_vlm.classifier import load_vit_model, get_topk_priors
+          from eye_vlm.classifier import load_vit_model
           from eye_vlm.dataset import build_transforms, create_hf_dataset, make_transform_fn
-          from pathlib import Path
+
+          min_f1       = float(os.environ.get("EVAL_MIN_F1", "0.82"))
+          min_class_f1 = float(os.environ.get("EVAL_MIN_CLASS_F1", "0.70"))
 
           ds = create_hf_dataset(
               train_folder="/tmp/test-data/train",
@@ -58,8 +84,8 @@ jobs:
           model.eval()
 
           import torch
-          all_preds, all_labels = [], []
           from torch.utils.data import DataLoader
+          all_preds, all_labels = [], []
           loader = DataLoader(ds, batch_size=64)
           with torch.no_grad():
               for batch in loader:
@@ -68,26 +94,26 @@ jobs:
                   all_preds.extend(preds)
                   all_labels.extend(batch["label_id"].tolist())
 
-          f1  = f1_score(all_labels, all_preds, average="macro")
-          acc = accuracy_score(all_labels, all_preds)
+          f1        = f1_score(all_labels, all_preds, average="macro")
+          acc       = accuracy_score(all_labels, all_preds)
           per_class = f1_score(all_labels, all_preds, average=None)
 
           metrics = {"vit_f1_macro": f1, "vit_accuracy": acc,
-                     "per_class_f1": per_class.tolist()}
+                     "per_class_f1": per_class.tolist(),
+                     "thresholds": {"min_f1": min_f1, "min_class_f1": min_class_f1}}
           with open("eval_metrics.json", "w") as fh:
               json.dump(metrics, fh, indent=2)
 
-          print(f"ViT F1-macro: {f1:.4f}")
+          print(f"ViT F1-macro: {f1:.4f}  (threshold: {min_f1})")
           print(f"ViT Accuracy: {acc:.4f}")
 
-          # Quality gate
           FAIL = False
-          if f1 < 0.82:
-              print(f"FAIL: F1-macro {f1:.4f} < 0.82 threshold", file=sys.stderr)
+          if f1 < min_f1:
+              print(f"FAIL: F1-macro {f1:.4f} < {min_f1} threshold", file=sys.stderr)
               FAIL = True
           for i, cf in enumerate(per_class):
-              if cf < 0.70:
-                  print(f"FAIL: Class '{config.ID_TO_CLASS[i]}' F1 {cf:.4f} < 0.70", file=sys.stderr)
+              if cf < min_class_f1:
+                  print(f"FAIL: Class '{config.ID_TO_CLASS[i]}' F1 {cf:.4f} < {min_class_f1}", file=sys.stderr)
                   FAIL = True
           if FAIL:
               sys.exit(1)
@@ -108,7 +134,11 @@ jobs:
           python - <<'EOF'
           import os
           from huggingface_hub import HfApi
-          api = HfApi(token=os.environ["HF_TOKEN"])
+          token = os.environ.get("HF_TOKEN", "")
+          if not token:
+              print("::warning::HF_TOKEN not set — skipping model tag")
+              raise SystemExit(0)
+          api = HfApi(token=token)
           sha = os.environ.get("GITHUB_SHA", "unknown")[:8]
           tag = f"ci-{sha}"
           api.create_tag(repo_id="Ken0965/eye_fundus_swinV2_tiny_ViT_model", tag=tag, repo_type="model")
