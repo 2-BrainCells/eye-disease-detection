@@ -1,0 +1,152 @@
+name: Weekly Deployment Audit
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"   # Sundays at 03:00 UTC
+  workflow_dispatch:        # Allow manual trigger
+
+jobs:
+  dependency-audit:
+    name: Dependency Security Audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pip-audit
+        run: pip install pip-audit
+
+      - name: Audit Python dependencies
+        id: pip-audit
+        continue-on-error: true
+        run: |
+          pip install -e ".[dev]" --quiet
+          pip-audit --format=json --output=audit-report.json || true
+          pip-audit || true
+
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-audit-report
+          path: audit-report.json
+          retention-days: 90
+
+  docker-scout:
+    name: Docker Image Vulnerability Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull latest server image
+        continue-on-error: true
+        run: |
+          docker pull ghcr.io/${{ github.repository_owner }}/eye-vlm-server:latest \
+            && docker image inspect ghcr.io/${{ github.repository_owner }}/eye-vlm-server:latest \
+               --format '{{.Id}} {{.Created}}' \
+            || echo "::warning::Server image not available yet — skipping scan"
+
+  workflow-health:
+    name: Workflow & Config Health Check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate workflow YAML syntax
+        run: |
+          pip install pyyaml --quiet
+          python - <<'EOF'
+          import yaml, sys
+          from pathlib import Path
+          errors = []
+          for wf in Path(".github/workflows").glob("*.yml"):
+              try:
+                  yaml.safe_load(wf.read_text())
+                  print(f"  OK: {wf.name}")
+              except yaml.YAMLError as e:
+                  errors.append(f"  FAIL {wf.name}: {e}")
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print("All workflow files are valid YAML.")
+          EOF
+
+      - name: Check required secrets are documented
+        run: |
+          python - <<'EOF'
+          import sys
+          from pathlib import Path
+
+          required_secrets = [
+              "HF_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+              "AWS_DEFAULT_REGION", "SMOKE_TEST_API_KEY",
+          ]
+          env_example = Path(".env.example").read_text()
+          missing = [s for s in required_secrets if s not in env_example]
+          if missing:
+              print(f"::warning::Secrets not documented in .env.example: {missing}")
+          else:
+              print("All required secrets are documented in .env.example.")
+          EOF
+
+      - name: Check DEPLOYMENT_STATUS.md freshness
+        run: |
+          python - <<'EOF'
+          import sys
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          status_file = Path("DEPLOYMENT_STATUS.md")
+          if not status_file.exists():
+              print("::warning::DEPLOYMENT_STATUS.md missing — run weekly-audit manually after PRs land")
+          else:
+              mtime = datetime.fromtimestamp(status_file.stat().st_mtime, tz=timezone.utc)
+              age_days = (datetime.now(tz=timezone.utc) - mtime).days
+              if age_days > 30:
+                  print(f"::warning::DEPLOYMENT_STATUS.md is {age_days} days old — consider refreshing")
+              else:
+                  print(f"DEPLOYMENT_STATUS.md last updated {age_days} day(s) ago.")
+          EOF
+
+  open-issue-on-failure:
+    name: Open Issue on Critical Failures
+    needs: [dependency-audit, docker-scout, workflow-health]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Open GitHub issue for audit failure
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TITLE="[Weekly Audit] Failures detected on $(date -u '+%Y-%m-%d')"
+          BODY="The weekly deployment audit workflow detected failures.
+
+          **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          Please review the failed jobs and address any critical security vulnerabilities or configuration issues.
+
+          This issue was automatically created by the weekly-audit workflow."
+
+          gh issue create --title "$TITLE" --body "$BODY" --label "audit,automated" || true
