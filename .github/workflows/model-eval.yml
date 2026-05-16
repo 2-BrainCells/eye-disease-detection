@@ -1,0 +1,116 @@
+name: Model Evaluation & Quality Gate
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  model-eval:
+    name: Evaluate Models
+    runs-on: ubuntu-latest          # Replace with self-hosted GPU runner for real eval
+    # runs-on: [self-hosted, gpu]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e ".[train,dev]"
+
+      - name: Download test set from S3
+        env:
+          AWS_ACCESS_KEY_ID:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION:    ${{ secrets.AWS_DEFAULT_REGION }}
+        run: |
+          pip install awscli
+          aws s3 sync s3://eye-vlm-models/test-set/ /tmp/test-data/
+
+      - name: Run ViT evaluation
+        env:
+          EYE_DATA_ROOT: /tmp/test-data
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'EOF'
+          import json, sys
+          import numpy as np
+          from datasets import Dataset
+          from sklearn.metrics import f1_score, accuracy_score
+          from eye_vlm import config
+          from eye_vlm.classifier import load_vit_model, get_topk_priors
+          from eye_vlm.dataset import build_transforms, create_hf_dataset, make_transform_fn
+          from pathlib import Path
+
+          ds = create_hf_dataset(
+              train_folder="/tmp/test-data/train",
+              val_folder="/tmp/test-data/val",
+              test_folder="/tmp/test-data/test",
+          )["test"]
+          _, val_tfms = build_transforms()
+          ds = ds.map(make_transform_fn(val_tfms), batched=True, batch_size=32)
+          ds.set_format("torch", columns=["pixel_values", "label_id"])
+
+          model = load_vit_model()
+          model.eval()
+
+          import torch
+          all_preds, all_labels = [], []
+          from torch.utils.data import DataLoader
+          loader = DataLoader(ds, batch_size=64)
+          with torch.no_grad():
+              for batch in loader:
+                  logits = model(pixel_values=batch["pixel_values"]).logits
+                  preds = logits.argmax(-1).tolist()
+                  all_preds.extend(preds)
+                  all_labels.extend(batch["label_id"].tolist())
+
+          f1  = f1_score(all_labels, all_preds, average="macro")
+          acc = accuracy_score(all_labels, all_preds)
+          per_class = f1_score(all_labels, all_preds, average=None)
+
+          metrics = {"vit_f1_macro": f1, "vit_accuracy": acc,
+                     "per_class_f1": per_class.tolist()}
+          with open("eval_metrics.json", "w") as fh:
+              json.dump(metrics, fh, indent=2)
+
+          print(f"ViT F1-macro: {f1:.4f}")
+          print(f"ViT Accuracy: {acc:.4f}")
+
+          # Quality gate
+          FAIL = False
+          if f1 < 0.82:
+              print(f"FAIL: F1-macro {f1:.4f} < 0.82 threshold", file=sys.stderr)
+              FAIL = True
+          for i, cf in enumerate(per_class):
+              if cf < 0.70:
+                  print(f"FAIL: Class '{config.ID_TO_CLASS[i]}' F1 {cf:.4f} < 0.70", file=sys.stderr)
+                  FAIL = True
+          if FAIL:
+              sys.exit(1)
+          print("Quality gate passed.")
+          EOF
+
+      - name: Upload eval metrics
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-metrics
+          path: eval_metrics.json
+
+      - name: Tag model version on HuggingFace Hub
+        if: success()
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'EOF'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          sha = os.environ.get("GITHUB_SHA", "unknown")[:8]
+          tag = f"ci-{sha}"
+          api.create_tag(repo_id="Ken0965/eye_fundus_swinV2_tiny_ViT_model", tag=tag, repo_type="model")
+          print(f"Tagged ViT model as {tag}")
+          EOF

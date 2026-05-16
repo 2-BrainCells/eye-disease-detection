@@ -1,0 +1,66 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Large model artifacts (download separately)
+edge_models/
+outputs/
+/outputs/
+*.onnx
+*.gguf
+*.pt
+*.bin
+merged_model/
+
+# Training outputs
+vit_cls_weighted/
+vit_fundus_cls_best/
+vlm_outputs/
+hf_dataset_cache/
+rois/
+
+# HuggingFace cache
+~/.cache/huggingface/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# OS
+.DS_Store
+Thumbs.db
+
+# pytest / coverage
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# mypy
+.mypy_cache/
+
+# ruff
+.ruff_cache/

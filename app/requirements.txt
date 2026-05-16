@@ -1,0 +1,25 @@
+# Pinned server runtime requirements (sync with pyproject.toml)
+# Generated for reproducible Docker builds.
+torch>=2.1
+torchvision>=0.16
+transformers>=4.45
+datasets>=2.18
+albumentations>=1.4
+opencv-python-headless>=4.9
+grad-cam>=1.5
+pydantic>=2.6
+fastapi>=0.111
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+pyyaml>=6.0
+python-dotenv>=1.0
+python-json-logger>=2.0
+prometheus-client>=0.20
+pillow>=10.0
+numpy>=1.26
+scikit-learn>=1.4
+tqdm>=4.66
+unsloth
+trl>=0.8
+huggingface-hub>=0.22
+qwen-vl-utils

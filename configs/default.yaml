@@ -1,0 +1,99 @@
+# Eye VLM — central configuration
+# All paths support env-var override: EYE_DATA_ROOT, EYE_OUTPUT_ROOT, EYE_MODEL_ROOT
+
+data:
+  root: "/data"                          # override with EYE_DATA_ROOT
+  train_dir: "train"
+  val_dir: "val"
+  test_dir: "test"
+  calibration_fraction: 0.15            # fraction of train set held back for temp scaling
+  hf_cache_dir: "hf_dataset_cache"
+
+models:
+  vit_base_id: "microsoft/swinv2-tiny-patch4-window16-256"
+  vlm_base_id: "Qwen/Qwen2.5-VL-3B-Instruct"
+  vit_repo_id: "Ken0965/eye_fundus_swinV2_tiny_ViT_model"
+  vlm_repo_id: "Ken0965/Qwen-2.5-VL-3B-eye-fundus_V2"
+  model_version: "v1.0"
+  output_root: "/outputs"               # override with EYE_OUTPUT_ROOT
+  vit_output_dir: "vit_cls_weighted"
+  vit_best_dir: "vit_fundus_cls_best"
+  vlm_output_dir: "vlm_outputs"
+
+classes:
+  - "Central Serous Chorioretinopathy"
+  - "Diabetic Retinopathy"
+  - "Disc Edema"
+  - "Glaucoma"
+  - "Healthy"
+  - "Macular Scar"
+  - "Myopia"
+  - "Retinal Detachment"
+  - "Retinitis Pigmentosa"
+
+vit_training:
+  seed: 42
+  image_size: 256
+  batch_size_train: 32
+  batch_size_eval: 64
+  learning_rate: 3.0e-5
+  num_epochs: 10
+  lr_scheduler: "cosine"
+  warmup_ratio: 0.1
+  fp16: true
+  metric_for_best: "f1_macro"
+
+vlm_training:
+  seed: 42
+  max_seq_len: 1536
+  batch_size: 8
+  gradient_accumulation_steps: 8
+  warmup_steps: 50
+  num_epochs: 3                         # increased from 1 (was underfit)
+  learning_rate: 3.0e-5
+  weight_decay: 0.01
+  lr_scheduler: "cosine"
+  lora_r: 16
+  lora_alpha: 16
+  lora_dropout: 0.05                    # added regularization (was 0)
+  load_in_4bit: true
+  eval_steps: 50
+  save_steps: 50
+
+gradcam:
+  method: "GradCAM"
+  threshold: 0.5
+  max_rois: 2
+  roi_pad_px: 8
+  roi_output_size: 280                  # width & height of cropped ROI fed to VLM
+
+inference:
+  top_k_priors: 3
+  temperature_init: 1.0
+  temperature_lr: 0.01
+  temperature_max_iter: 50
+  vlm_max_new_tokens: 400
+  vlm_temperature: 0.1                  # near-greedy for clinical consistency
+  vlm_repetition_penalty: 1.1
+  vlm_do_sample: false
+  json_retry_attempts: 1               # retry VLM once if JSON parse fails
+
+api:
+  host: "0.0.0.0"
+  port: 8000
+  workers: 1
+  api_key_header: "X-API-Key"
+  max_image_bytes: 20_000_000          # 20 MB upload limit
+  allowed_image_types: ["image/jpeg", "image/png", "image/tiff"]
+
+logging:
+  level: "INFO"
+  format: "json"                        # "json" for production, "text" for development
+  include_fields:
+    - "timestamp"
+    - "level"
+    - "image_id"
+    - "diagnosis"
+    - "confidence"
+    - "latency_ms"
+    - "model_version"

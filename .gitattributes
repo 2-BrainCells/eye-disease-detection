@@ -1,0 +1,26 @@
+# Normalize line endings
+* text=auto
+
+# Python source files
+*.py text eol=lf
+
+# Config / CI files
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+Dockerfile text eol=lf
+Dockerfile.* text eol=lf
+requirements.txt text eol=lf
+
+# Jupyter notebooks
+*.ipynb text eol=lf
+
+# Binary files — no normalization
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pt binary
+*.onnx binary
+*.gguf binary

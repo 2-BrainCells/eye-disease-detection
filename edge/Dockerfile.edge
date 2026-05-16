@@ -1,0 +1,35 @@
+# ARM64 container for Jetson Orin / Raspberry Pi 5
+# Build: docker buildx build --platform linux/arm64 -f edge/Dockerfile.edge -t eye-vlm-edge .
+
+FROM arm64v8/python:3.11-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libglib2.0-0 libgl1 cmake build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install onnxruntime for ARM64
+RUN pip install --no-cache-dir \
+    onnxruntime \
+    pillow numpy pyyaml python-dotenv pydantic
+
+# Install llama-cpp-python (CPU build for ARM64)
+ENV CMAKE_ARGS="-DLLAMA_BLAS=ON -DLLAMA_BLAS_VENDOR=OpenBLAS"
+RUN pip install --no-cache-dir llama-cpp-python
+
+# Copy source (no heavy ML framework needed at inference time)
+COPY eye_vlm/ ./eye_vlm/
+COPY edge/     ./edge/
+COPY configs/  ./configs/
+
+# Models must be volume-mounted or pre-baked
+# docker run -v /host/edge_models:/app/edge_models eye-vlm-edge ...
+VOLUME ["/app/edge_models"]
+
+ENTRYPOINT ["python", "edge/run_edge.py"]
+CMD ["--help"]
